@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ucm-core",
+    "crates/ucm-uir",
+    "crates/ucm-adapters",
+    "crates/ucm-proxy",
+    "crates/ucm-compressor",
+    "crates/ucm-mcp"
+]

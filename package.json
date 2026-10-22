@@ -2,7 +2,7 @@
   "name": "agy-threadweaver",
   "displayName": "ThreadWeaver",
   "description": "Antigravity Thread History, Context Monitor, Zip Backups & Local Data API for Agent Training and Analysis",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "publisher": "tajinderdev",
   "icon": "assets/icons/thumb-icon.png",
   "repository": {
@@ -54,6 +54,12 @@
         "title": "View Thread Details & Analytics",
         "category": "ThreadWeaver",
         "icon": "$(eye)"
+      },
+      {
+        "command": "threadweaver.openContextSurgery",
+        "title": "Context Surgery & DAG Editor",
+        "category": "ThreadWeaver",
+        "icon": "$(git-merge)"
       },
       {
         "command": "threadweaver.focus",
@@ -114,6 +120,30 @@
         "title": "Open Workspace in New Window",
         "category": "ThreadWeaver",
         "icon": "$(folder)"
+      },
+      {
+        "command": "threadweaver.startDaemon",
+        "title": "Start UCM Core Daemon",
+        "category": "ThreadWeaver",
+        "icon": "$(play)"
+      },
+      {
+        "command": "threadweaver.stopDaemon",
+        "title": "Stop UCM Core Daemon",
+        "category": "ThreadWeaver",
+        "icon": "$(stop)"
+      },
+      {
+        "command": "threadweaver.restartDaemon",
+        "title": "Restart UCM Core Daemon",
+        "category": "ThreadWeaver",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "threadweaver.showDaemonStatus",
+        "title": "Show UCM Daemon Status & Diagnostics",
+        "category": "ThreadWeaver",
+        "icon": "$(server)"
       }
     ],
     "keybindings": [
@@ -153,9 +183,14 @@
           "group": "inline@0"
         },
         {
-          "command": "threadweaver.resumeThread",
+          "command": "threadweaver.openContextSurgery",
           "when": "viewItem == threadItem",
           "group": "inline@1"
+        },
+        {
+          "command": "threadweaver.resumeThread",
+          "when": "viewItem == threadItem",
+          "group": "inline@2"
         },
         {
           "command": "threadweaver.exportZip",
@@ -196,6 +231,11 @@
           "type": "boolean",
           "default": true,
           "description": "Organize threads into collapsible timeframe sections (Pinned, Today, Yesterday, Past 7 Days, Earlier, Older) for scalable navigation across 500+ threads"
+        },
+        "threadweaver.ucmDaemonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Custom path to the ucm-core executable binary"
         }
       }
     }
@@ -206,7 +246,7 @@
     "watch": "tsc -watch -p ./",
     "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify && node -e \"require('fs').copyFileSync('src/services/extractTitles.py', 'dist/extractTitles.py')\"",
     "build:dev": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap && node -e \"require('fs').copyFileSync('src/services/extractTitles.py', 'dist/extractTitles.py')\"",
-    "test": "tsc -p ./ && node out/tests/test-core.js",
+    "test": "tsc -p ./ && node out/tests/test-core.js && node out/tests/test-daemon.js && node out/tests/test-sprint4.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "dependencies": {

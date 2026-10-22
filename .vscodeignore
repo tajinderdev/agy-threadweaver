@@ -11,4 +11,8 @@ scratch/**
 node_modules/**
 *.json
 !package.json
+crates/**
+target/**
+!bin/**
+!bin/ucm-core.exe
 context_*.md

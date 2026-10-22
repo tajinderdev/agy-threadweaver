@@ -55,11 +55,28 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
   private _onDidChangeTreeData: vscode.EventEmitter<ThreadTreeItem | undefined | void> = new vscode.EventEmitter<ThreadTreeItem | undefined | void>();
   readonly onDidChangeTreeData: vscode.Event<ThreadTreeItem | undefined | void> = this._onDidChangeTreeData.event;
   private searchQuery: string = '';
+  private liveTelemetry: Map<string, any> = new Map();
 
   constructor(private readonly brainWatcher: BrainWatcher) {
     this.brainWatcher.onDidChangeThreads(() => {
       this.refresh();
     });
+  }
+
+  public updateTelemetry(payload: { sessions?: Array<{ session_id: string; telemetry?: any }> }): void {
+    if (!payload || !payload.sessions) {
+      return;
+    }
+    let changed = false;
+    for (const s of payload.sessions) {
+      if (s.session_id && s.telemetry) {
+        this.liveTelemetry.set(s.session_id, s.telemetry);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.refresh();
+    }
   }
 
   public refresh(): void {
@@ -175,6 +192,21 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
         arguments: [t]
       };
       items.push(detailItem);
+
+      // 0a. Action: Context Surgery & DAG Editor
+      const surgeryItem = new ThreadTreeItem(
+        'action',
+        '🧬 Context Surgery & DAG Editor',
+        vscode.TreeItemCollapsibleState.None,
+        t
+      );
+      surgeryItem.iconPath = new vscode.ThemeIcon('git-merge');
+      surgeryItem.command = {
+        command: 'threadweaver.openContextSurgery',
+        title: 'Open Context Surgery & DAG Editor',
+        arguments: [t]
+      };
+      items.push(surgeryItem);
 
       // 0b. Workspace Info Item
       if (t.workspace) {
@@ -381,7 +413,13 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
     const relTime = formatRelativeTime(thread.updatedAt);
     const timeStr = relTime ? `${relTime} • ` : '';
 
-    item.description = `${pinBadge}${surfaceTag}${wsTag}${timeStr}~${thread.metrics.tokenFormatted} tokens • ${thread.metrics.stepCount} steps`;
+    const live = this.liveTelemetry.get(thread.id);
+    const healthBadge = live?.health_status ? `[${live.health_status}] ` : '';
+    const activeTokens = live?.active_window_tokens != null
+      ? `~${live.active_window_tokens.toLocaleString()} tokens`
+      : `~${thread.metrics.tokenFormatted} tokens`;
+
+    item.description = `${pinBadge}${surfaceTag}${wsTag}${healthBadge}${timeStr}${activeTokens} • ${thread.metrics.stepCount} steps`;
 
     // Tooltip with comprehensive thread details
     const cleanDesc = TitleResolver.cleanDescription(thread.firstPrompt);
@@ -400,8 +438,9 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
       }
     }
     tooltip.appendMarkdown(`- **Thread ID:** \`${thread.id}\`\n`);
-    tooltip.appendMarkdown(`- **Context Window:** ~${thread.metrics.tokenFormatted} tokens (${thread.metrics.byteSizeFormatted})\n`);
-    tooltip.appendMarkdown(`- **Load Level:** **${thread.metrics.loadLevel.toUpperCase()}** (${thread.metrics.percentageOfLimit}% threshold)\n`);
+    tooltip.appendMarkdown(`- **Context Window:** ${activeTokens} (${thread.metrics.byteSizeFormatted})\n`);
+    const currentHealth = live?.health_status || thread.metrics.loadLevel.toUpperCase();
+    tooltip.appendMarkdown(`- **Load Level:** **${currentHealth}** (${thread.metrics.percentageOfLimit}% threshold)\n`);
     tooltip.appendMarkdown(`- **Steps / Messages:** ${thread.metrics.stepCount} steps / ${thread.metrics.messageCount} messages\n`);
     tooltip.appendMarkdown(`- **Artifacts:** ${thread.artifacts.length} file(s)\n`);
     tooltip.appendMarkdown(`- **Status:** \`${thread.status}\`\n`);
@@ -416,6 +455,9 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
 
     // Status / Workspace Color Icon
     const iconColor = ws?.themeColor ? new vscode.ThemeColor(ws.themeColor) : undefined;
+    const effectiveLoadLevel: ContextLoadLevel = live?.health_status
+      ? (live.health_status.toLowerCase() as ContextLoadLevel)
+      : thread.metrics.loadLevel;
 
     if (thread.status === 'completed') {
       item.iconPath = new vscode.ThemeIcon('pass-filled', new vscode.ThemeColor('testing.iconPassed'));
@@ -426,7 +468,7 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
     } else {
       item.iconPath = ws?.themeColor
         ? new vscode.ThemeIcon(ws.isCurrent ? 'circle-filled' : 'circle-outline', iconColor)
-        : this.getHealthIcon(thread.metrics.loadLevel);
+        : this.getHealthIcon(effectiveLoadLevel);
     }
 
     return item;

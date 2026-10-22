@@ -6,12 +6,21 @@ import { ContextDistiller } from './services/distiller';
 import { TitleResolver } from './services/titleResolver';
 import { ThreadTreeProvider, ThreadTreeItem } from './views/threadTreeProvider';
 import { ThreadDetailPanel } from './views/webviews/threadDetailPanel';
+import { DagWebviewPanel } from './views/dagWebview';
 import { ThreadMeta } from './models/thread';
 import { ArtifactItem } from './models/artifact';
 import { ApiServer } from './api/server';
+import { DaemonClient } from './client/daemonClient';
+import { ProxyConfigManager } from './client/proxyConfig';
+import { TelemetryStreamClient } from './client/telemetryStream';
+import { weaveFreshThread } from './commands/weaveFresh';
+import { exportUcmZip, importUcmZip } from './commands/exportZip';
 
 let statusBarItem: vscode.StatusBarItem;
+let ucmStatusBarItem: vscode.StatusBarItem;
 let apiServer: ApiServer | undefined;
+let daemonClient: DaemonClient | undefined;
+let proxyConfigManager: ProxyConfigManager | undefined;
 
 export async function activate(context: vscode.ExtensionContext) {
   console.log('[ThreadWeaver] Activating Antigravity Thread History Extension...');
@@ -62,8 +71,44 @@ export async function activate(context: vscode.ExtensionContext) {
   statusBarItem.command = 'threadweaver.refresh';
   statusBarItem.text = '$(history) ThreadWeaver';
   statusBarItem.tooltip = 'Click to refresh Antigravity thread history';
-  statusBarItem.show();
   context.subscriptions.push(statusBarItem);
+ 
+  // Initialize UCM Daemon Client & Proxy Configuration
+  daemonClient = new DaemonClient(context);
+  proxyConfigManager = new ProxyConfigManager(context, daemonClient);
+
+  ucmStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+  ucmStatusBarItem.command = 'threadweaver.showDaemonStatus';
+  ucmStatusBarItem.text = '$(server-environment) UCM: Offline';
+  ucmStatusBarItem.tooltip = 'UCM Core Daemon is offline (Click to manage)';
+  ucmStatusBarItem.show();
+  context.subscriptions.push(ucmStatusBarItem);
+
+  const updateUcmStatus = (running: boolean) => {
+    if (running) {
+      ucmStatusBarItem.text = '$(server) UCM: Active';
+      ucmStatusBarItem.tooltip = `UCM Core Daemon active on port ${daemonClient?.proxyPort} (Click for diagnostics)`;
+      proxyConfigManager?.applyTerminalProxyEnvironment();
+    } else {
+      ucmStatusBarItem.text = '$(server-environment) UCM: Offline';
+      ucmStatusBarItem.tooltip = 'UCM Core Daemon is offline (Click to start/manage)';
+      proxyConfigManager?.clearTerminalProxyEnvironment();
+    }
+  };
+
+  daemonClient.onDidChangeStatus(updateUcmStatus);
+  daemonClient.start().then((started) => {
+    updateUcmStatus(started);
+  }).catch((err) => {
+    console.warn('[ThreadWeaver] Daemon startup deferred:', err);
+  });
+
+  // Real-Time SSE Telemetry Stream Connection
+  const telemetryStreamClient = new TelemetryStreamClient(daemonClient);
+  telemetryStreamClient.onDidReceiveTelemetry((payload) => {
+    threadTreeProvider.updateTelemetry(payload);
+  });
+  context.subscriptions.push(telemetryStreamClient);
 
   // Real-time Auto-Sync Listener
   brainWatcher.onDidAutoSync(async ({ thread, reason }) => {
@@ -133,6 +178,21 @@ export async function activate(context: vscode.ExtensionContext) {
     }
   );
 
+  // 0c. Command: Context Surgery & DAG Editor
+  const openContextSurgeryCmd = vscode.commands.registerCommand(
+    'threadweaver.openContextSurgery',
+    async (item?: ThreadTreeItem | ThreadMeta) => {
+      const thread = await resolveTargetThread(item);
+      if (!thread) {
+        return;
+      }
+      if (!daemonClient) {
+        daemonClient = new DaemonClient(context);
+      }
+      await DagWebviewPanel.render(context.extensionUri, thread, daemonClient, brainWatcher);
+    }
+  );
+
   // 1. Command: Refresh
   const refreshCmd = vscode.commands.registerCommand('threadweaver.refresh', async () => {
     statusBarItem.text = '$(sync~spin) Scanning Threads...';
@@ -142,6 +202,7 @@ export async function activate(context: vscode.ExtensionContext) {
   });
 
   // 2. Command: Export Thread as Zip
+  // 2. Command: Export Thread as Zip / .ucm.zip
   const exportZipCmd = vscode.commands.registerCommand(
     'threadweaver.exportZip',
     async (item?: ThreadTreeItem | ThreadMeta) => {
@@ -153,18 +214,12 @@ export async function activate(context: vscode.ExtensionContext) {
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `Exporting Thread "${thread.title}" as Zip bundle...`,
+          title: `Exporting Thread "${thread.title}" as .ucm.zip archive...`,
           cancellable: false
         },
         async () => {
           try {
-            const transcript = await brainWatcher.loadTranscript(thread.id);
-            const savedPath = await ZipService.exportThread(
-              thread,
-              brainWatcher.getPrimaryBrainDirectory(),
-              transcript
-            );
-
+            const savedPath = await exportUcmZip(thread, brainWatcher, daemonClient);
             if (savedPath) {
               const openFolder = 'Show in File Manager';
               const selection = await vscode.window.showInformationMessage(
@@ -183,14 +238,11 @@ export async function activate(context: vscode.ExtensionContext) {
     }
   );
 
-  // 3. Command: Import Thread from Zip
+  // 3. Command: Import Thread from Zip / .ucm.zip
   const importZipCmd = vscode.commands.registerCommand('threadweaver.importZip', async () => {
     try {
-      const brainDir = brainWatcher.getPrimaryBrainDirectory();
-      const importedThreadId = await ZipService.importThread(brainDir);
-
+      const importedThreadId = await importUcmZip(brainWatcher, daemonClient);
       if (importedThreadId) {
-        await brainWatcher.refresh();
         const thread = brainWatcher.getThread(importedThreadId);
         const viewBtn = 'View in Sidebar';
         const choice = await vscode.window.showInformationMessage(
@@ -217,12 +269,12 @@ export async function activate(context: vscode.ExtensionContext) {
       }
 
       // Since native resuming isn't supported by the AI extension without a public API,
-      // fallback to executing the fork command to prepare context for a new thread.
+      // fallback to executing the fork/weave command to prepare context for a new thread.
       vscode.commands.executeCommand('threadweaver.forkFreshThread', item);
     }
   );
 
-  // 5. Command: Fork Context into Fresh Thread
+  // 5. Command: Weave Context into Fresh Thread
   const forkFreshThreadCmd = vscode.commands.registerCommand(
     'threadweaver.forkFreshThread',
     async (item?: ThreadTreeItem | ThreadMeta) => {
@@ -230,40 +282,7 @@ export async function activate(context: vscode.ExtensionContext) {
       if (!thread) {
         return;
       }
-
-      try {
-        const transcript = await brainWatcher.loadTranscript(thread.id);
-        const briefing = ContextDistiller.generateBriefing(thread, transcript);
-
-        // 1. Save the briefing to a physical markdown file in the workspace
-        let saveUri: vscode.Uri;
-        const workspaceFolders = vscode.workspace.workspaceFolders;
-        if (workspaceFolders && workspaceFolders.length > 0) {
-          saveUri = vscode.Uri.joinPath(workspaceFolders[0].uri, `context_${thread.id.substring(0, 8)}.md`);
-        } else {
-          // Fallback to a global temp directory if no workspace is open
-          const os = require('os');
-          const path = require('path');
-          saveUri = vscode.Uri.file(path.join(os.tmpdir(), `context_${thread.id.substring(0, 8)}.md`));
-        }
-
-        const encoder = new TextEncoder();
-        await vscode.workspace.fs.writeFile(saveUri, encoder.encode(briefing));
-
-        // 2. Open the newly saved file so the user can see it
-        const doc = await vscode.workspace.openTextDocument(saveUri);
-        await vscode.window.showTextDocument(doc, { preview: true });
-
-        // 3. Prepare the prompt and copy it to the clipboard
-        const prompt = `Please review @${saveUri.path.split('/').pop()} and gather knowledge of the previous task and its artifacts. Then let's start fresh and continue where the previous thread left off.`;
-        await vscode.env.clipboard.writeText(prompt);
-
-        vscode.window.showInformationMessage(
-          `Context saved to ${saveUri.path.split('/').pop()}! A starter prompt has been copied to your clipboard. Start a new chat and paste it!`
-        );
-      } catch (err: any) {
-        vscode.window.showErrorMessage(`Failed to distill thread context: ${err?.message || err}`);
-      }
+      await weaveFreshThread(thread, brainWatcher, daemonClient);
     }
   );
 
@@ -515,9 +534,84 @@ export async function activate(context: vscode.ExtensionContext) {
     }
   );
 
+  // UCM Core Daemon Management Commands
+  const startDaemonCmd = vscode.commands.registerCommand('threadweaver.startDaemon', async () => {
+    if (!daemonClient) return;
+    vscode.window.showInformationMessage('Starting UCM Core Daemon...');
+    const ok = await daemonClient.start();
+    if (ok) {
+      vscode.window.showInformationMessage(`UCM Core Daemon is active on port ${daemonClient.proxyPort}.`);
+    } else {
+      vscode.window.showErrorMessage('Failed to start UCM Core Daemon. Ensure ucm-core is compiled.');
+    }
+  });
+
+  const stopDaemonCmd = vscode.commands.registerCommand('threadweaver.stopDaemon', async () => {
+    if (!daemonClient) return;
+    await daemonClient.stop();
+    vscode.window.showInformationMessage('UCM Core Daemon stopped.');
+  });
+
+  const restartDaemonCmd = vscode.commands.registerCommand('threadweaver.restartDaemon', async () => {
+    if (!daemonClient) return;
+    await daemonClient.stop();
+    const ok = await daemonClient.start();
+    if (ok) {
+      vscode.window.showInformationMessage('UCM Core Daemon restarted successfully.');
+    } else {
+      vscode.window.showErrorMessage('Failed to restart UCM Core Daemon.');
+    }
+  });
+
+  const showDaemonStatusCmd = vscode.commands.registerCommand('threadweaver.showDaemonStatus', async () => {
+    if (!daemonClient) return;
+    const status = await daemonClient.getStatus();
+    const running = daemonClient.running;
+    const port = daemonClient.proxyPort;
+    const binPath = daemonClient.resolveBinaryPath() || 'Not Found';
+
+    const items: (vscode.QuickPickItem & { action?: string })[] = [
+      {
+        label: running ? '$(check) Status: RUNNING' : '$(x) Status: STOPPED',
+        description: running ? `Port: ${port} • PID: ${status?.pid ?? 'N/A'}` : 'Offline',
+        detail: `Binary: ${binPath}`,
+      },
+      {
+        label: running ? '$(sync) Restart Daemon' : '$(play) Start Daemon',
+        action: running ? 'restart' : 'start',
+      },
+    ];
+
+    if (running) {
+      items.push({
+        label: '$(stop) Stop Daemon',
+        action: 'stop',
+      });
+      items.push({
+        label: '$(info) View Health Diagnostics in Browser',
+        action: 'open_health',
+      });
+    }
+
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: 'Universal Context Manager (ucm-core) Daemon Control',
+    });
+
+    if (picked?.action === 'start') {
+      await vscode.commands.executeCommand('threadweaver.startDaemon');
+    } else if (picked?.action === 'stop') {
+      await vscode.commands.executeCommand('threadweaver.stopDaemon');
+    } else if (picked?.action === 'restart') {
+      await vscode.commands.executeCommand('threadweaver.restartDaemon');
+    } else if (picked?.action === 'open_health') {
+      vscode.env.openExternal(vscode.Uri.parse(`http://127.0.0.1:${port}/health`));
+    }
+  });
+
   context.subscriptions.push(
     focusCmd,
     viewThreadDetailsCmd,
+    openContextSurgeryCmd,
     refreshCmd,
     searchThreadsCmd,
     clearFilterCmd,
@@ -530,6 +624,10 @@ export async function activate(context: vscode.ExtensionContext) {
     renameThreadCmd,
     deleteThreadCmd,
     showApiInfoCmd,
+    startDaemonCmd,
+    stopDaemonCmd,
+    restartDaemonCmd,
+    showDaemonStatusCmd,
     {
       dispose: () => brainWatcher.dispose()
     },
@@ -537,6 +635,13 @@ export async function activate(context: vscode.ExtensionContext) {
       dispose: () => {
         if (apiServer) {
           apiServer.stop();
+        }
+      }
+    },
+    {
+      dispose: () => {
+        if (daemonClient) {
+          daemonClient.dispose();
         }
       }
     }
@@ -548,6 +653,12 @@ export async function activate(context: vscode.ExtensionContext) {
 export function deactivate() {
   if (statusBarItem) {
     statusBarItem.dispose();
+  }
+  if (ucmStatusBarItem) {
+    ucmStatusBarItem.dispose();
+  }
+  if (daemonClient) {
+    daemonClient.dispose();
   }
   if (apiServer) {
     apiServer.stop();

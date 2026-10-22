@@ -6,3 +6,9 @@ dist/
 *.log
 .DS_Store
 context_*.md
+.agent/
+.env
+bin/
+*.exe
+target/
+.ucm/
