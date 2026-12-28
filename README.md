@@ -91,7 +91,7 @@
 
 | Command | Title |
 |---|---|
-| `threadweaver.focus` | Focus Threads View (`Ctrl+Shift+T` / `Cmd+Shift+T`) |
+| `threadweaver.focus` | Focus Threads View (`Ctrl+Alt+Shift+T` / `Cmd+Alt+Shift+T`) |
 | `threadweaver.openContextSurgery` | Open Context Surgery & DAG Editor |
 | `threadweaver.exportZip` | Export Thread as Zip / `.ucm.zip` |
 | `threadweaver.importZip` | Import Thread from Zip |

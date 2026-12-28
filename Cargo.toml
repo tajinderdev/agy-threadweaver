@@ -8,3 +8,10 @@ members = [
     "crates/ucm-compressor",
     "crates/ucm-mcp"
 ]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

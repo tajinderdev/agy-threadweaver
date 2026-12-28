@@ -16,3 +16,9 @@ target/**
 !bin/**
 !bin/ucm-core.exe
 context_*.md
+.agent/**
+Cargo.toml
+Cargo.lock
+*.vsix
+*.log
+.env

@@ -149,8 +149,8 @@
     "keybindings": [
       {
         "command": "threadweaver.focus",
-        "key": "ctrl+shift+t",
-        "mac": "cmd+shift+t"
+        "key": "ctrl+alt+shift+t",
+        "mac": "cmd+alt+shift+t"
       }
     ],
     "menus": {
@@ -244,10 +244,11 @@
     "vscode:prepublish": "npm run build",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify && node -e \"require('fs').copyFileSync('src/services/extractTitles.py', 'dist/extractTitles.py')\"",
+    "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify --legal-comments=none && node -e \"const fs=require('fs');fs.copyFileSync('src/services/extractTitles.py','dist/extractTitles.py');try{fs.unlinkSync('dist/extension.js.map')}catch{}\"",
     "build:dev": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap && node -e \"require('fs').copyFileSync('src/services/extractTitles.py', 'dist/extractTitles.py')\"",
+    "build:core": "cargo build --release --package ucm-core && node -e \"const fs=require('fs'),p=require('path'),ext=process.platform==='win32'?'.exe':'';fs.mkdirSync('bin',{recursive:true});fs.copyFileSync(p.join('target','release','ucm-core'+ext),p.join('bin','ucm-core'+ext))\"",
     "test": "tsc -p ./ && node out/tests/test-core.js && node out/tests/test-daemon.js && node out/tests/test-sprint4.js",
-    "package": "npx @vscode/vsce package --allow-missing-repository"
+    "package": "npm run build:core && npx @vscode/vsce package --allow-missing-repository"
   },
   "dependencies": {
     "adm-zip": "^0.5.16",
