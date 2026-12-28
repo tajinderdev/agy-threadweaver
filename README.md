@@ -67,9 +67,9 @@
 1. Download latest `agy-threadweaver-<version>.vsix` from [Releases](https://github.com/tajinderdev/agy-threadweaver/releases).
 2. Run in terminal:
    ```bash
-   antigravity-ide --install-extension agy-threadweaver-0.4.0.vsix
+   antigravity-ide --install-extension agy-threadweaver-0.4.1.vsix
    # or for VS Code:
-   code --install-extension agy-threadweaver-0.4.0.vsix
+   code --install-extension agy-threadweaver-0.4.1.vsix
    ```
 3. Or in IDE: Extensions > `...` menu > **Install from VSIX...**
 
@@ -132,7 +132,7 @@ npm run package
 
 ### Publishing
 ```bash
-npx ovsx publish agy-threadweaver-0.4.0.vsix -p <your_token>
+npx ovsx publish agy-threadweaver-0.4.1.vsix -p <your_token>
 ```
 
 ---
