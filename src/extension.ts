@@ -15,7 +15,7 @@ import { ProxyConfigManager } from './client/proxyConfig';
 import { TelemetryStreamClient } from './client/telemetryStream';
 import { weaveFreshThread } from './commands/weaveFresh';
 import { exportUcmZip, importUcmZip } from './commands/exportZip';
-import { runBulkExportCommand, runBulkImportCommand } from './commands/bulkTransfer';
+import { runAssignProjectCommand, runBulkExportCommand, runBulkImportCommand } from './commands/bulkTransfer';
 
 let statusBarItem: vscode.StatusBarItem;
 let ucmStatusBarItem: vscode.StatusBarItem;
@@ -349,6 +349,28 @@ export async function activate(context: vscode.ExtensionContext) {
       `ThreadWeaver: Grouping switched to ${next === 'project' ? 'By Project' : 'By Timeframe'}.`
     );
   });
+
+  // 3e. Command: Assign / Remap Thread(s) to Project
+  const assignProjectCmd = vscode.commands.registerCommand(
+    'threadweaver.assignProject',
+    async (clicked?: ThreadTreeItem | ThreadMeta, selected?: ThreadTreeItem[]) => {
+      try {
+        let targets = collectSelectedThreads(clicked, selected);
+        if (targets.length === 0) {
+          const single = await resolveTargetThread();
+          if (single) {
+            targets = [single];
+          }
+        }
+        if (targets.length === 0) {
+          return;
+        }
+        await runAssignProjectCommand(targets, brainWatcher, storageService);
+      } catch (err: any) {
+        vscode.window.showErrorMessage(`Assign project failed: ${err?.message || err}`);
+      }
+    }
+  );
 
   // 4. Command: Resume / Switch to Thread
   const resumeThreadCmd = vscode.commands.registerCommand(
@@ -711,6 +733,7 @@ export async function activate(context: vscode.ExtensionContext) {
     bulkExportCmd,
     bulkImportCmd,
     toggleGroupByCmd,
+    assignProjectCmd,
     resumeThreadCmd,
     forkFreshThreadCmd,
     openWorkspaceCmd,

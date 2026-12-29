@@ -102,6 +102,12 @@
         "icon": "$(list-tree)"
       },
       {
+        "command": "threadweaver.assignProject",
+        "title": "Assign / Remap Project...",
+        "category": "ThreadWeaver",
+        "icon": "$(folder-opened)"
+      },
+      {
         "command": "threadweaver.resumeThread",
         "title": "Resume / Switch to Thread",
         "icon": "$(arrow-right)"
@@ -221,6 +227,11 @@
           "group": "1_export@0"
         },
         {
+          "command": "threadweaver.assignProject",
+          "when": "viewItem == projectGroup || viewItem == threadGroup",
+          "group": "1_export@1"
+        },
+        {
           "command": "threadweaver.viewThreadDetails",
           "when": "viewItem == threadItem",
           "group": "inline@0"
@@ -244,6 +255,11 @@
           "command": "threadweaver.bulkExport",
           "when": "viewItem == threadItem",
           "group": "1_export@0"
+        },
+        {
+          "command": "threadweaver.assignProject",
+          "when": "viewItem == threadItem",
+          "group": "1_export@1"
         },
         {
           "command": "threadweaver.forkFreshThread",

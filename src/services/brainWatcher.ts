@@ -2,9 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode';
-import { ThreadMeta, ThreadStep, ContextMetrics, ContextLoadLevel, OSSurface } from '../models/thread';
+import { ThreadMeta, ThreadStep, ContextMetrics, ContextLoadLevel, OSSurface, WorkspaceDetails } from '../models/thread';
 import { ArtifactItem } from '../models/artifact';
-import { StorageService } from './storageService';
+import { StorageService, StoredThreadOverride } from './storageService';
 import { TitleResolver } from './titleResolver';
 import { PlatformResolver } from './platformResolver';
 
@@ -162,7 +162,7 @@ export class BrainWatcher {
     threadId: string,
     threadPath: string,
     brainDir: string,
-    override?: { customTitle?: string; pinned?: boolean; archived?: boolean },
+    override?: StoredThreadOverride,
     surface?: OSSurface
   ): Promise<ThreadMeta | null> {
     try {
@@ -216,7 +216,13 @@ export class BrainWatcher {
       const lastResponse = responses.length > 0 ? responses[responses.length - 1].content : undefined;
 
       // Optional persisted metadata from exported/imported archives
-      let diskMeta: { title?: string; workspace?: { uri?: string; path?: string; name?: string; corpus?: string } } | undefined;
+      let diskMeta:
+        | {
+            title?: string;
+            workspace?: WorkspaceDetails | null;
+            workspaceRemapped?: boolean;
+          }
+        | undefined;
       for (const metaFileName of ['thread_meta.json', 'manifest.json']) {
         const metaFilePath = path.join(threadPath, metaFileName);
         if (fs.existsSync(metaFilePath)) {
@@ -225,7 +231,13 @@ export class BrainWatcher {
             if (parsed && typeof parsed === 'object') {
               diskMeta = {
                 title: typeof parsed.title === 'string' ? parsed.title : undefined,
-                workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : undefined,
+                workspace:
+                  parsed.workspace === null
+                    ? null
+                    : parsed.workspace && typeof parsed.workspace === 'object'
+                    ? (parsed.workspace as WorkspaceDetails)
+                    : undefined,
+                workspaceRemapped: parsed.workspaceRemapped === true,
               };
               break;
             }
@@ -294,50 +306,77 @@ export class BrainWatcher {
       }
 
       // 🏢 Workspace Details Resolution & Deterministic Coloring
-      let wsInfo = TitleResolver.getCachedWorkspace(threadId);
-      let wsUri = wsInfo?.uri;
-      let wsPath = wsInfo?.path;
-      let wsName = wsInfo?.name;
-      let wsCorpus = wsInfo?.corpus;
+      let wsUri: string | undefined;
+      let wsPath: string | undefined;
+      let wsName: string | undefined;
+      let wsCorpus: string | undefined;
+      let explicitWorkspaceHandled = false;
 
-      // Fallback: If not found in SQLite/vscdb, parse active workspaces directly from <user_information> block in transcript
-      if (!wsPath && steps.length > 0) {
-        for (const step of steps) {
-          const stepContent = step.content || '';
-          const wsMatch = stepContent.match(/The user has \d+ active workspaces[^\n]*\n([\s\S]*?)(?:App Data Directory:|<\/user_information>)/i);
-          if (wsMatch && wsMatch[1]) {
-            const lines = wsMatch[1].split('\n');
-            for (const l of lines) {
-              const lineMatch = l.match(/^\s*(.+?)(?:\s*->\s*(.+))?$/);
-              if (lineMatch && lineMatch[1]) {
-                const candidatePath = lineMatch[1].trim();
-                // Ensure it looks like a path before accepting it
-                if ((candidatePath.match(/^[A-Za-z]:/) || candidatePath.startsWith('/')) && 
-                    !candidatePath.toLowerCase().includes('appdata') && 
-                    !candidatePath.toLowerCase().includes('temp')) {
-                  wsPath = candidatePath;
-                  if (lineMatch[2]) {
-                    wsCorpus = lineMatch[2].trim();
-                  }
-                  wsName = path.basename(wsPath) || wsPath;
-                  wsUri = `file:///${wsPath.replace(/\\/g, '/')}`;
-                  break;
-                }
-              }
-            }
-            if (wsPath) {
-              break;
-            }
-          }
+      // Priority 0: Explicit user assignment/remapping (StorageService override or remapped archive metadata)
+      if (override?.workspaceOverride !== undefined) {
+        explicitWorkspaceHandled = true;
+        if (override.workspaceOverride) {
+          wsUri = override.workspaceOverride.uri;
+          wsPath = override.workspaceOverride.path;
+          wsName = override.workspaceOverride.name || (wsPath ? path.basename(wsPath) : undefined);
+          wsCorpus = override.workspaceOverride.corpus;
+        }
+      } else if (diskMeta?.workspaceRemapped) {
+        explicitWorkspaceHandled = true;
+        if (diskMeta.workspace) {
+          wsUri = diskMeta.workspace.uri;
+          wsPath = diskMeta.workspace.path;
+          wsName = diskMeta.workspace.name || (wsPath ? path.basename(wsPath) : undefined);
+          wsCorpus = diskMeta.workspace.corpus;
         }
       }
 
-      // Fallback 2: Preserved workspace metadata from imported thread_meta.json / manifest.json
-      if (!wsPath && !wsName && diskMeta?.workspace) {
-        wsUri = diskMeta.workspace.uri;
-        wsPath = diskMeta.workspace.path;
-        wsName = diskMeta.workspace.name || (wsPath ? path.basename(wsPath) : undefined);
-        wsCorpus = diskMeta.workspace.corpus;
+      if (!explicitWorkspaceHandled) {
+        const wsInfo = TitleResolver.getCachedWorkspace(threadId);
+        wsUri = wsInfo?.uri;
+        wsPath = wsInfo?.path;
+        wsName = wsInfo?.name;
+        wsCorpus = wsInfo?.corpus;
+
+        // Fallback: If not found in SQLite/vscdb, parse active workspaces directly from <user_information> block in transcript
+        if (!wsPath && steps.length > 0) {
+          for (const step of steps) {
+            const stepContent = step.content || '';
+            const wsMatch = stepContent.match(/The user has \d+ active workspaces[^\n]*\n([\s\S]*?)(?:App Data Directory:|<\/user_information>)/i);
+            if (wsMatch && wsMatch[1]) {
+              const lines = wsMatch[1].split('\n');
+              for (const l of lines) {
+                const lineMatch = l.match(/^\s*(.+?)(?:\s*->\s*(.+))?$/);
+                if (lineMatch && lineMatch[1]) {
+                  const candidatePath = lineMatch[1].trim();
+                  // Ensure it looks like a path before accepting it
+                  if ((candidatePath.match(/^[A-Za-z]:/) || candidatePath.startsWith('/')) &&
+                      !candidatePath.toLowerCase().includes('appdata') &&
+                      !candidatePath.toLowerCase().includes('temp')) {
+                    wsPath = candidatePath;
+                    if (lineMatch[2]) {
+                      wsCorpus = lineMatch[2].trim();
+                    }
+                    wsName = path.basename(wsPath) || wsPath;
+                    wsUri = `file:///${wsPath.replace(/\\/g, '/')}`;
+                    break;
+                  }
+                }
+              }
+              if (wsPath) {
+                break;
+              }
+            }
+          }
+        }
+
+        // Fallback 2: Preserved workspace metadata from imported thread_meta.json / manifest.json
+        if (!wsPath && !wsName && diskMeta?.workspace) {
+          wsUri = diskMeta.workspace.uri;
+          wsPath = diskMeta.workspace.path;
+          wsName = diskMeta.workspace.name || (wsPath ? path.basename(wsPath) : undefined);
+          wsCorpus = diskMeta.workspace.corpus;
+        }
       }
 
       // Check if this thread matches the currently active workspace in VS Code

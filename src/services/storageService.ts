@@ -1,10 +1,13 @@
 import * as vscode from 'vscode';
+import { WorkspaceDetails } from '../models/thread';
 
 export interface StoredThreadOverride {
   customTitle?: string;
   pinned?: boolean;
   archived?: boolean;
   notes?: string;
+  /** Explicit project assignment: object = remapped workspace, null = unassigned, undefined = automatic */
+  workspaceOverride?: WorkspaceDetails | null;
 }
 
 export class StorageService {
@@ -53,6 +56,24 @@ export class StorageService {
     };
     await this.context.globalState.update(StorageService.STORAGE_KEY, overrides);
     return !current;
+  }
+
+  public async setThreadWorkspace(
+    threadId: string,
+    workspace: WorkspaceDetails | null | undefined
+  ): Promise<void> {
+    const overrides = this.getOverrides();
+    if (workspace === undefined) {
+      if (overrides[threadId]) {
+        delete overrides[threadId].workspaceOverride;
+      }
+    } else {
+      overrides[threadId] = {
+        ...overrides[threadId],
+        workspaceOverride: workspace
+      };
+    }
+    await this.context.globalState.update(StorageService.STORAGE_KEY, overrides);
   }
 
   public async deleteOverride(threadId: string): Promise<void> {

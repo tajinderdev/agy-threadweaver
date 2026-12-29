@@ -6,6 +6,7 @@ import { ThreadMeta, ThreadStep, WorkspaceDetails } from '../models/thread';
 import { BrainWatcher } from '../services/brainWatcher';
 import { DaemonClient } from '../client/daemonClient';
 import { StorageService, StoredThreadOverride } from '../services/storageService';
+import { TitleResolver } from '../services/titleResolver';
 
 export interface UcmManifest {
   format: 'ucm-package';
@@ -14,7 +15,8 @@ export interface UcmManifest {
   session_id: string;
   title: string;
   agent_backend: string;
-  workspace?: WorkspaceDetails;
+  workspace?: WorkspaceDetails | null;
+  workspaceRemapped?: boolean;
   overrides?: StoredThreadOverride;
   created_at: string;
   exported_at: string;
@@ -182,11 +184,177 @@ export async function exportUcmZip(
 }
 
 /**
+ * Constructs a complete WorkspaceDetails record from a local directory path.
+ */
+export function buildWorkspaceDetailsFromPath(
+  folderPath: string,
+  customName?: string,
+  corpus?: string
+): WorkspaceDetails {
+  const normalizedPath = path.normalize(folderPath);
+  const name = customName?.trim() || path.basename(normalizedPath) || normalizedPath;
+  const uri = `file:///${normalizedPath.replace(/\\/g, '/')}`;
+  const wsColor = TitleResolver.getWorkspaceColor(name || normalizedPath);
+  return {
+    uri,
+    path: normalizedPath,
+    name,
+    corpus,
+    color: wsColor.hex,
+    bgColor: wsColor.bg,
+    borderColor: wsColor.border,
+    themeColor: wsColor.themeColor,
+    isCurrent: true,
+  };
+}
+
+export interface TargetWorkspacePickResult {
+  cancelled: boolean;
+  mode: 'keep' | 'remap';
+  /** undefined = keep original; null = unassigned; WorkspaceDetails = target project */
+  workspace: WorkspaceDetails | null | undefined;
+}
+
+/**
+ * Shared QuickPick allowing the user to assign threads to the open workspace,
+ * an existing indexed project, a browsed local folder, keep original, or unassign.
+ */
+export async function pickSingleTargetWorkspace(
+  brainWatcher: BrainWatcher,
+  options?: {
+    placeHolder?: string;
+    includeKeepOriginal?: boolean;
+    keepOriginalDescription?: string;
+    extraOptions?: Array<vscode.QuickPickItem & { extraId: string }>;
+  }
+): Promise<TargetWorkspacePickResult & { extraId?: string }> {
+  type WsPickItem = vscode.QuickPickItem & {
+    kindAction: 'keep' | 'workspace' | 'browse' | 'unassigned' | 'extra';
+    workspace?: WorkspaceDetails | null;
+    extraId?: string;
+  };
+
+  const items: WsPickItem[] = [];
+
+  if (options?.includeKeepOriginal !== false) {
+    items.push({
+      label: '$(history) Keep Original Project Metadata',
+      description: options?.keepOriginalDescription || 'Preserve project/workspace stored inside archive',
+      kindAction: 'keep',
+    });
+  }
+
+  const openFolders = vscode.workspace.workspaceFolders || [];
+  for (const wf of openFolders) {
+    const ws = buildWorkspaceDetailsFromPath(wf.uri.fsPath, wf.name);
+    items.push({
+      label: `$(folder-active) Current Workspace: ${ws.name}`,
+      description: ws.path,
+      kindAction: 'workspace',
+      workspace: ws,
+    });
+  }
+
+  if (options?.extraOptions) {
+    for (const extra of options.extraOptions) {
+      items.push({
+        ...extra,
+        kindAction: 'extra',
+      });
+    }
+  }
+
+  // Known external projects from already-indexed threads (deduplicated by path/name)
+  const seenKeys = new Set<string>(
+    openFolders.map((wf) => path.normalize(wf.uri.fsPath).toLowerCase().replace(/[\/\\]+$/, ''))
+  );
+  const knownProjects: WorkspaceDetails[] = [];
+  for (const t of brainWatcher.getThreads()) {
+    if (!t.workspace?.path && !t.workspace?.name) {
+      continue;
+    }
+    const key = t.workspace.path
+      ? path.normalize(t.workspace.path).toLowerCase().replace(/[\/\\]+$/, '')
+      : `name:${t.workspace.name!.toLowerCase()}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      knownProjects.push(t.workspace);
+    }
+  }
+
+  if (knownProjects.length > 0) {
+    items.push({ label: 'Known Local Projects', kind: vscode.QuickPickItemKind.Separator } as WsPickItem);
+    for (const kp of knownProjects.sort((a, b) => (a.name || '').localeCompare(b.name || ''))) {
+      items.push({
+        label: `$(folder) ${kp.name || kp.path}`,
+        description: kp.path || kp.uri,
+        kindAction: 'workspace',
+        workspace: kp,
+      });
+    }
+  }
+
+  items.push({ label: 'Other', kind: vscode.QuickPickItemKind.Separator } as WsPickItem);
+  items.push({
+    label: '$(folder-opened) Browse Folder on This Machine...',
+    description: 'Select any local project directory to attach imported threads to',
+    kindAction: 'browse',
+  });
+  items.push({
+    label: '$(inbox) Leave Unassigned (General)',
+    description: 'Remove workspace association',
+    kindAction: 'unassigned',
+    workspace: null,
+  });
+
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: options?.placeHolder || 'Select target project for thread(s)',
+    matchOnDescription: true,
+  });
+
+  if (!picked) {
+    return { cancelled: true, mode: 'keep', workspace: undefined };
+  }
+
+  if (picked.kindAction === 'extra') {
+    return { cancelled: false, mode: 'remap', workspace: undefined, extraId: picked.extraId };
+  }
+
+  if (picked.kindAction === 'keep') {
+    return { cancelled: false, mode: 'keep', workspace: undefined };
+  }
+
+  if (picked.kindAction === 'unassigned') {
+    return { cancelled: false, mode: 'remap', workspace: null };
+  }
+
+  if (picked.kindAction === 'workspace') {
+    return { cancelled: false, mode: 'remap', workspace: picked.workspace };
+  }
+
+  // Browse folder
+  const chosenFolders = await vscode.window.showOpenDialog({
+    canSelectFiles: false,
+    canSelectFolders: true,
+    canSelectMany: false,
+    openLabel: 'Assign to Project Folder',
+    title: 'Select Local Project Folder',
+  });
+  if (!chosenFolders || chosenFolders.length === 0) {
+    return { cancelled: true, mode: 'keep', workspace: undefined };
+  }
+
+  const browsedWs = buildWorkspaceDetailsFromPath(chosenFolders[0].fsPath);
+  return { cancelled: false, mode: 'remap', workspace: browsedWs };
+}
+
+/**
  * Reads manifest/metadata from a .ucm.zip or legacy zip archive without extracting it.
  */
 export function inspectThreadZipMetadata(zip: AdmZip): {
   threadId: string;
   title: string;
+  workspace?: WorkspaceDetails | null;
   manifest?: UcmManifest;
   meta?: Partial<ThreadMeta>;
 } {
@@ -230,7 +398,8 @@ export function inspectThreadZipMetadata(zip: AdmZip): {
   }
 
   const safeThreadId = threadId.replace(/[^a-zA-Z0-9_\-.]/g, '_') || `imported_${Date.now()}`;
-  return { threadId: safeThreadId, title, manifest, meta };
+  const workspace = manifest?.workspace !== undefined ? manifest.workspace : meta?.workspace;
+  return { threadId: safeThreadId, title, workspace, manifest, meta };
 }
 
 /**
@@ -244,6 +413,8 @@ export async function extractUcmZipArchive(
     storageService?: StorageService;
     conflictResolution?: ConflictResolution;
     skipRefresh?: boolean;
+    /** Explicit workspace override on import: undefined = keep archive's; null = unassign; object = remap */
+    targetWorkspace?: WorkspaceDetails | null;
   }
 ): Promise<ImportArchiveResult> {
   const zipEntries = zip.getEntries();
@@ -278,6 +449,11 @@ export async function extractUcmZipArchive(
     fs.mkdirSync(logsDir, { recursive: true });
   }
 
+  const hasTargetRemap = options?.targetWorkspace !== undefined;
+  const remappedWs = options?.targetWorkspace;
+  let wroteThreadMeta = false;
+  let wroteManifest = false;
+
   for (const entry of zipEntries) {
     if (entry.isDirectory) {
       continue;
@@ -305,16 +481,36 @@ export async function extractUcmZipArchive(
         fs.writeFileSync(path.join(destThreadDir, fileName), entry.getData());
       }
     } else if (entryName === 'thread_meta.json') {
-      if (targetThreadId !== originalThreadId && meta) {
-        const clonedMeta = { ...meta, id: targetThreadId, threadPath: destThreadDir, brainDir: targetBrainDir };
-        fs.writeFileSync(path.join(destThreadDir, entryName), JSON.stringify(clonedMeta, null, 2), 'utf8');
+      wroteThreadMeta = true;
+      if ((targetThreadId !== originalThreadId || hasTargetRemap) && meta) {
+        const updatedMeta: any = {
+          ...meta,
+          id: targetThreadId,
+          threadPath: destThreadDir,
+          brainDir: targetBrainDir,
+        };
+        if (hasTargetRemap) {
+          updatedMeta.workspace = remappedWs;
+          updatedMeta.workspaceUri = remappedWs ? remappedWs.uri : undefined;
+          updatedMeta.workspaceRemapped = true;
+        }
+        fs.writeFileSync(path.join(destThreadDir, entryName), JSON.stringify(updatedMeta, null, 2), 'utf8');
       } else {
         fs.writeFileSync(path.join(destThreadDir, entryName), entry.getData());
       }
     } else if (entryName === 'manifest.json') {
-      if (targetThreadId !== originalThreadId && manifest) {
-        const clonedManifest = { ...manifest, session_id: targetThreadId };
-        fs.writeFileSync(path.join(destThreadDir, entryName), JSON.stringify(clonedManifest, null, 2), 'utf8');
+      wroteManifest = true;
+      if ((targetThreadId !== originalThreadId || hasTargetRemap) && manifest) {
+        const updatedManifest: UcmManifest = {
+          ...manifest,
+          session_id: targetThreadId,
+        };
+        if (hasTargetRemap) {
+          updatedManifest.workspace = remappedWs;
+          updatedManifest.workspaceRemapped = true;
+          updatedManifest.agent_backend = remappedWs?.name || 'unassigned';
+        }
+        fs.writeFileSync(path.join(destThreadDir, entryName), JSON.stringify(updatedManifest, null, 2), 'utf8');
       } else {
         fs.writeFileSync(path.join(destThreadDir, entryName), entry.getData());
       }
@@ -323,7 +519,28 @@ export async function extractUcmZipArchive(
     }
   }
 
-  // Restore user overrides (customTitle, pinned, archived) if present
+  // Ensure remapped workspace metadata is persisted even if archive lacked manifest/meta JSON
+  if (hasTargetRemap && !wroteThreadMeta && !wroteManifest) {
+    fs.writeFileSync(
+      path.join(destThreadDir, 'thread_meta.json'),
+      JSON.stringify(
+        {
+          id: targetThreadId,
+          title,
+          threadPath: destThreadDir,
+          brainDir: targetBrainDir,
+          workspace: remappedWs,
+          workspaceUri: remappedWs ? remappedWs.uri : undefined,
+          workspaceRemapped: true,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+  }
+
+  // Restore user overrides (customTitle, pinned, archived, workspaceOverride) if present
   if (options?.storageService) {
     const overrides = manifest?.overrides;
     if (overrides?.customTitle) {
@@ -337,6 +554,13 @@ export async function extractUcmZipArchive(
     const shouldArchive = overrides?.archived ?? meta?.archived;
     if (shouldArchive !== undefined && !!existingOverride?.archived !== !!shouldArchive) {
       await options.storageService.toggleArchive(targetThreadId);
+    }
+    if (hasTargetRemap) {
+      await options.storageService.setThreadWorkspace(targetThreadId, remappedWs);
+    } else if (overrides?.workspaceOverride !== undefined) {
+      await options.storageService.setThreadWorkspace(targetThreadId, overrides.workspaceOverride);
+    } else {
+      await options.storageService.setThreadWorkspace(targetThreadId, undefined);
     }
   }
 
@@ -392,10 +616,23 @@ export async function importUcmZip(
       'Selected file is a multi-thread .ucm-bundle.zip archive. Use "ThreadWeaver: Bulk Import Threads" to import bundles.'
     );
   }
+
+  const metaInfo = inspectThreadZipMetadata(zip);
+  const srcProjLabel = metaInfo.workspace?.name || metaInfo.workspace?.path || 'Unassigned';
+  const targetPick = await pickSingleTargetWorkspace(brainWatcher, {
+    placeHolder: `Assign "${metaInfo.title}" (source project: ${srcProjLabel}) to which project?`,
+    includeKeepOriginal: true,
+    keepOriginalDescription: metaInfo.workspace?.path || srcProjLabel,
+  });
+  if (targetPick.cancelled) {
+    return undefined;
+  }
+
   const result = await extractUcmZipArchive(zip, brainWatcher, {
     daemonClient,
     storageService,
     conflictResolution: 'overwrite',
+    targetWorkspace: targetPick.mode === 'remap' ? targetPick.workspace : undefined,
   });
 
   return result.threadId;

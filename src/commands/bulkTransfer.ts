@@ -14,10 +14,28 @@ import {
   extractUcmZipArchive,
   ImportArchiveResult,
   inspectThreadZipMetadata,
+  pickSingleTargetWorkspace,
   sanitizeFileSlug,
   UcmBundleManifest,
   UcmBundleProjectEntry,
 } from './exportZip';
+
+export interface InspectedImportItem {
+  sourceLabel: string;
+  threadId: string;
+  title: string;
+  sourceProjectKey: string;
+  sourceProjectName: string;
+  sourceWorkspace?: WorkspaceDetails | null;
+}
+
+export interface SourceProjectSummary {
+  key: string;
+  name: string;
+  path?: string;
+  isUnassigned: boolean;
+  threadCount: number;
+}
 
 export interface ProjectThreadGroup {
   key: string;
@@ -40,6 +58,7 @@ export interface BulkExportResult {
 export interface BulkImportSummary {
   imported: ImportArchiveResult[];
   skipped: ImportArchiveResult[];
+  filteredOut: number;
   failed: Array<{ source: string; error: string }>;
   ignored: string[];
   cancelled: boolean;
@@ -47,12 +66,11 @@ export interface BulkImportSummary {
 
 export type BulkConflictAction = ConflictResolution | 'skip-all' | 'overwrite-all' | 'copy-all' | 'cancel';
 
-function normalizeWorkspaceKey(thread: ThreadMeta): {
+export function normalizeWorkspaceKeyFromDetails(ws?: WorkspaceDetails | null): {
   key: string;
   name: string;
   isUnassigned: boolean;
 } {
-  const ws = thread.workspace;
   if (ws?.path) {
     const normalized = path.normalize(ws.path).toLowerCase().replace(/[\/\\]+$/, '');
     return {
@@ -73,6 +91,14 @@ function normalizeWorkspaceKey(thread: ThreadMeta): {
     name: 'Unassigned / General',
     isUnassigned: true,
   };
+}
+
+function normalizeWorkspaceKey(thread: ThreadMeta): {
+  key: string;
+  name: string;
+  isUnassigned: boolean;
+} {
+  return normalizeWorkspaceKeyFromDetails(thread.workspace);
 }
 
 /**
@@ -435,7 +461,80 @@ function collectThreadZipsFromBundle(bundleZip: AdmZip, sourcePath: string): Arr
 }
 
 /**
- * Imports multiple archive files (individual `.ucm.zip` or `.ucm-bundle.zip`) with conflict handling.
+ * Scans zip/bundle inputs in memory and returns discovered threads grouped by source project.
+ */
+export function inspectImportSources(zipPaths: string[]): {
+  items: InspectedImportItem[];
+  projects: SourceProjectSummary[];
+  ignored: string[];
+  failed: Array<{ source: string; error: string }>;
+} {
+  const items: InspectedImportItem[] = [];
+  const projectMap = new Map<string, SourceProjectSummary>();
+  const ignored: string[] = [];
+  const failed: Array<{ source: string; error: string }> = [];
+
+  const recordZip = (zip: AdmZip, sourceLabel: string) => {
+    const meta = inspectThreadZipMetadata(zip);
+    const { key, name, isUnassigned } = normalizeWorkspaceKeyFromDetails(meta.workspace);
+    items.push({
+      sourceLabel,
+      threadId: meta.threadId,
+      title: meta.title,
+      sourceProjectKey: key,
+      sourceProjectName: name,
+      sourceWorkspace: meta.workspace,
+    });
+    const existing = projectMap.get(key);
+    if (existing) {
+      existing.threadCount += 1;
+    } else {
+      projectMap.set(key, {
+        key,
+        name,
+        path: meta.workspace?.path,
+        isUnassigned,
+        threadCount: 1,
+      });
+    }
+  };
+
+  for (const zipPath of zipPaths) {
+    try {
+      const zip = new AdmZip(zipPath);
+      const kind = inspectZipType(zip);
+      if (kind === 'bundle') {
+        const innerZips = collectThreadZipsFromBundle(zip, zipPath);
+        if (innerZips.length === 0) {
+          ignored.push(zipPath);
+          continue;
+        }
+        for (const inner of innerZips) {
+          recordZip(inner.zip, inner.label);
+        }
+      } else if (kind === 'thread') {
+        recordZip(zip, zipPath);
+      } else {
+        ignored.push(zipPath);
+      }
+    } catch (err: any) {
+      failed.push({ source: zipPath, error: err?.message || String(err) });
+    }
+  }
+
+  const projects = Array.from(projectMap.values()).sort((a, b) => {
+    if (a.isUnassigned !== b.isUnassigned) {
+      return a.isUnassigned ? 1 : -1;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+
+  return { items, projects, ignored, failed };
+}
+
+/**
+ * Imports multiple archive files (individual `.ucm.zip` or `.ucm-bundle.zip`) with conflict handling
+ * and optional project filtering + target project remapping.
  */
 export async function importArchivesBatch(
   zipPaths: string[],
@@ -443,6 +542,8 @@ export async function importArchivesBatch(
   options?: {
     daemonClient?: DaemonClient;
     storageService?: StorageService;
+    filterSourceProjectKeys?: Set<string>;
+    resolveTargetWorkspace?: (item: InspectedImportItem) => WorkspaceDetails | null | undefined;
     resolveConflict?: (threadId: string, title: string) => Promise<BulkConflictAction>;
     onProgress?: (label: string) => void;
     cancellationToken?: vscode.CancellationToken;
@@ -451,6 +552,7 @@ export async function importArchivesBatch(
   const summary: BulkImportSummary = {
     imported: [],
     skipped: [],
+    filteredOut: 0,
     failed: [],
     ignored: [],
     cancelled: false,
@@ -467,6 +569,25 @@ export async function importArchivesBatch(
 
     try {
       const meta = inspectThreadZipMetadata(zip);
+      const { key, name } = normalizeWorkspaceKeyFromDetails(meta.workspace);
+
+      if (options?.filterSourceProjectKeys && !options.filterSourceProjectKeys.has(key)) {
+        summary.filteredOut += 1;
+        return;
+      }
+
+      const inspectedItem: InspectedImportItem = {
+        sourceLabel: label,
+        threadId: meta.threadId,
+        title: meta.title,
+        sourceProjectKey: key,
+        sourceProjectName: name,
+        sourceWorkspace: meta.workspace,
+      };
+      const targetWorkspace = options?.resolveTargetWorkspace
+        ? options.resolveTargetWorkspace(inspectedItem)
+        : undefined;
+
       const targetDir = path.join(primaryBrainDir, meta.threadId);
       let conflictResolution: ConflictResolution = 'overwrite';
 
@@ -500,6 +621,7 @@ export async function importArchivesBatch(
         daemonClient: options?.daemonClient,
         storageService: options?.storageService,
         conflictResolution,
+        targetWorkspace,
         skipRefresh: true,
       });
 
@@ -861,6 +983,115 @@ export async function runBulkImportCommand(
     }
   }
 
+  // Pre-flight inspect archives to support source project filtering & target workspace remapping
+  const inspected = inspectImportSources(zipPaths);
+  if (inspected.items.length === 0) {
+    if (inspected.failed.length > 0) {
+      vscode.window.showWarningMessage(
+        `ThreadWeaver: Failed to inspect archive(s): ${inspected.failed[0].error}`
+      );
+    } else {
+      vscode.window.showWarningMessage(
+        'ThreadWeaver: No valid ThreadWeaver / UCM thread archives found.'
+      );
+    }
+    return undefined;
+  }
+
+  let selectedProjects = inspected.projects;
+  let filterSourceProjectKeys: Set<string> | undefined;
+
+  if (inspected.projects.length > 1) {
+    const scopeChoice = await vscode.window.showQuickPick(
+      [
+        {
+          label: `$(archive) Import All Projects (${inspected.items.length} threads across ${inspected.projects.length} projects)`,
+          mode: 'all' as const,
+        },
+        {
+          label: '$(filter) Select Specific Projects from Archive(s)...',
+          description: 'Filter which source projects to import',
+          mode: 'filter' as const,
+        },
+      ],
+      {
+        placeHolder: `Found ${inspected.items.length} thread(s) across ${inspected.projects.length} project(s)`,
+      }
+    );
+    if (!scopeChoice) {
+      return undefined;
+    }
+
+    if (scopeChoice.mode === 'filter') {
+      const pickedProjects = await vscode.window.showQuickPick(
+        inspected.projects.map((p) => ({
+          label: `${p.isUnassigned ? '$(inbox)' : '$(folder)'} ${p.name}`,
+          description: `${p.threadCount} thread${p.threadCount === 1 ? '' : 's'}`,
+          detail: p.path || undefined,
+          picked: true,
+          project: p,
+        })),
+        {
+          canPickMany: true,
+          placeHolder: 'Check the source project(s) you want to import',
+        }
+      );
+      if (!pickedProjects || pickedProjects.length === 0) {
+        return undefined;
+      }
+      selectedProjects = pickedProjects.map((p) => p.project);
+      filterSourceProjectKeys = new Set(selectedProjects.map((p) => p.key));
+    }
+  }
+
+  const selectedCount = selectedProjects.reduce((acc, p) => acc + p.threadCount, 0);
+  const extraOptions =
+    selectedProjects.length > 1
+      ? [
+          {
+            label: '$(split-horizontal) Remap Project-by-Project...',
+            description: `Map each of the ${selectedProjects.length} source projects to a local folder or workspace`,
+            extraId: 'remap-each',
+          },
+        ]
+      : undefined;
+
+  const targetPick = await pickSingleTargetWorkspace(brainWatcher, {
+    placeHolder: `Where should the ${selectedCount} imported thread(s) be assigned on this machine?`,
+    includeKeepOriginal: true,
+    keepOriginalDescription:
+      selectedProjects.length === 1
+        ? selectedProjects[0].path || selectedProjects[0].name
+        : `Keep each thread's original project metadata`,
+    extraOptions,
+  });
+
+  if (targetPick.cancelled) {
+    return undefined;
+  }
+
+  let resolveTargetWorkspace: ((item: InspectedImportItem) => WorkspaceDetails | null | undefined) | undefined;
+
+  if (targetPick.extraId === 'remap-each') {
+    const perProjectMap = new Map<string, WorkspaceDetails | null | undefined>();
+    for (let i = 0; i < selectedProjects.length; i++) {
+      const sp = selectedProjects[i];
+      const perPick = await pickSingleTargetWorkspace(brainWatcher, {
+        placeHolder: `[${i + 1}/${selectedProjects.length}] Map source project "${sp.name}" (${sp.threadCount} thread${sp.threadCount === 1 ? '' : 's'})`,
+        includeKeepOriginal: true,
+        keepOriginalDescription: sp.path || sp.name,
+      });
+      if (perPick.cancelled) {
+        return undefined;
+      }
+      perProjectMap.set(sp.key, perPick.mode === 'remap' ? perPick.workspace : undefined);
+    }
+    resolveTargetWorkspace = (item) => perProjectMap.get(item.sourceProjectKey);
+  } else if (targetPick.mode === 'remap') {
+    const fixedWorkspace = targetPick.workspace;
+    resolveTargetWorkspace = () => fixedWorkspace;
+  }
+
   const resolveConflict = async (threadId: string, title: string): Promise<BulkConflictAction> => {
     const pick = await vscode.window.showQuickPick(
       [
@@ -889,6 +1120,8 @@ export async function runBulkImportCommand(
       return importArchivesBatch(zipPaths, brainWatcher, {
         daemonClient,
         storageService,
+        filterSourceProjectKeys,
+        resolveTargetWorkspace,
         resolveConflict,
         cancellationToken: token,
         onProgress: (label) => {
@@ -925,4 +1158,81 @@ export async function runBulkImportCommand(
   }
 
   return summary;
+}
+
+/**
+ * Interactive command to assign or remap one or more threads to a target project/workspace.
+ */
+export async function runAssignProjectCommand(
+  threads: ThreadMeta[],
+  brainWatcher: BrainWatcher,
+  storageService: StorageService
+): Promise<boolean> {
+  if (!threads || threads.length === 0) {
+    return false;
+  }
+
+  const pick = await pickSingleTargetWorkspace(brainWatcher, {
+    placeHolder:
+      threads.length === 1
+        ? `Assign "${threads[0].title}" to project...`
+        : `Assign ${threads.length} selected thread(s) to project...`,
+    includeKeepOriginal: false,
+    extraOptions: [
+      {
+        label: '$(clear-all) Reset to Automatic Workspace Detection',
+        description: 'Clear manual/imported project assignment override',
+        extraId: 'reset-auto',
+      },
+    ],
+  });
+
+  if (pick.cancelled) {
+    return false;
+  }
+
+  const isReset = pick.extraId === 'reset-auto';
+  const targetWs = isReset ? undefined : pick.workspace;
+
+  for (const thread of threads) {
+    await storageService.setThreadWorkspace(thread.id, targetWs);
+
+    // Sync persisted metadata files on disk if they exist (e.g. thread_meta.json / manifest.json)
+    const threadDir = thread.threadPath || path.join(brainWatcher.getPrimaryBrainDirectory(), thread.id);
+    for (const metaFile of ['thread_meta.json', 'manifest.json']) {
+      const metaPath = path.join(threadDir, metaFile);
+      if (!fs.existsSync(metaPath)) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          if (isReset) {
+            delete parsed.workspaceRemapped;
+          } else {
+            parsed.workspace = targetWs ?? null;
+            parsed.workspaceRemapped = true;
+            if (metaFile === 'thread_meta.json') {
+              parsed.workspaceUri = targetWs ? targetWs.uri : undefined;
+            }
+          }
+          fs.writeFileSync(metaPath, JSON.stringify(parsed, null, 2), 'utf8');
+        }
+      } catch {
+        // Best-effort sync of disk metadata
+      }
+    }
+  }
+
+  await brainWatcher.refresh();
+
+  const label = isReset
+    ? 'automatic detection'
+    : targetWs
+    ? `"${targetWs.name}"`
+    : 'Unassigned / General';
+  vscode.window.showInformationMessage(
+    `ThreadWeaver: Assigned ${threads.length} thread(s) to ${label}.`
+  );
+  return true;
 }

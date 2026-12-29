@@ -45,7 +45,7 @@
   * `conversation.md` (Human-readable markdown transcript)
   * `artifacts/` (Attached documents, scratch scripts, diagrams)
 * **Project-Wise Bulk Export (`threadweaver.bulkExport`)**: Export selected threads, entire projects, or all threads into a single `.ucm-bundle.zip` (`projects/<project>/*.ucm.zip`) or directly into project subfolders on disk.
-* **Bulk Import (`threadweaver.bulkImport`)**: Multi-select `.zip` / `.ucm.zip` / `.ucm-bundle.zip` files or scan a backup folder with duplicate handling (*Skip*, *Overwrite*, or *Import as Copy*).
+* **Bulk Import (`threadweaver.bulkImport`)**: Multi-select `.zip` / `.ucm.zip` / `.ucm-bundle.zip` files or scan a backup folder, filter source projects, remap imported threads to your current workspace or local project folders across machines, and handle duplicates (*Skip*, *Overwrite*, or *Import as Copy*).
 
 ### 6. 🚀 Context Distillation ("Weave into Fresh Thread")
 * Generate distilled handoff packets with initial goals, milestones, decisions, and modified files.
@@ -100,6 +100,7 @@
 | `threadweaver.bulkExport` | Bulk Export Threads (Project-Wise) |
 | `threadweaver.bulkImport` | Bulk Import Threads (Files / Bundle / Folder) |
 | `threadweaver.toggleGroupBy` | Toggle Grouping (By Time / By Project) |
+| `threadweaver.assignProject` | Assign / Remap Thread(s) to Project |
 | `threadweaver.forkFreshThread` | Weave into Fresh Thread (Distilled Context) |
 | `threadweaver.startDaemon` | Start UCM Core Daemon |
 | `threadweaver.stopDaemon` | Stop UCM Core Daemon |

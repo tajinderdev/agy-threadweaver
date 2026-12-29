@@ -56,8 +56,9 @@ import {
   exportThreadsToProjectFolders,
   groupThreadsByProject,
   importArchivesBatch,
+  inspectImportSources,
 } from '../src/commands/bulkTransfer';
-import { UcmBundleManifest, UcmManifest } from '../src/commands/exportZip';
+import { buildWorkspaceDetailsFromPath, UcmBundleManifest, UcmManifest } from '../src/commands/exportZip';
 
 function createMockExtensionContext() {
   const store = new Map<string, any>();
@@ -274,6 +275,69 @@ async function runBulkTransferTests() {
   assert.ok(copySummary.imported[0].threadId.includes('_copy_'), 'Copy conflict creates suffixed thread ID');
   assert.ok(targetWatcher.getThread(copySummary.imported[0].threadId), 'Cloned thread appears in BrainWatcher');
   console.log('  ✅ Conflict policies (skip-all & copy) verified');
+
+  // 6. Test Cross-Machine Project Inspection, Filtering, and Target Workspace Remapping
+  // Create a thread whose transcript explicitly embeds an old Machine A <user_information> path
+  activeBrainDir = sourceBrainDir;
+  const tOldMachine = seedThreadOnDisk(sourceBrainDir, 'sess-machine-a-1', 'Cross-Machine Session', {
+    path: 'C:\\OldLaptop\\legacy-repo',
+    name: 'legacy-repo',
+    isCurrent: false,
+  });
+  fs.writeFileSync(
+    path.join(sourceBrainDir, 'sess-machine-a-1', '.system_generated', 'logs', 'transcript.jsonl'),
+    JSON.stringify({
+      step_index: 0,
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-12-29T11:00:00.000Z',
+      content:
+        '<user_information>\nThe user has 1 active workspaces:\nC:\\OldLaptop\\legacy-repo\nApp Data Directory: C:\\Users\\old\\.gemini\n</user_information>\n<USER_REQUEST>Migrate context</USER_REQUEST>',
+    }) + '\n',
+    'utf8'
+  );
+
+  const crossBundlePath = path.join(testTempRoot, 'cross_machine.ucm-bundle.zip');
+  await exportThreadsAsBundle([tOldMachine, t4], crossBundlePath, sourceWatcher, {
+    storageService: sourceStorage,
+  });
+
+  const inspected = inspectImportSources([crossBundlePath]);
+  assert.strictEqual(inspected.items.length, 2);
+  assert.strictEqual(inspected.projects.length, 2);
+  const legacyProject = inspected.projects.find((p) => p.name === 'legacy-repo')!;
+  assert.ok(legacyProject, 'Pre-flight inspection detected legacy-repo source project');
+
+  // Remap legacy-repo -> Machine B's open workspace D:\Work\alpha-app, while filtering out _unassigned
+  activeBrainDir = targetBrainDir;
+  const machineBWorkspace = buildWorkspaceDetailsFromPath(path.join('D:', 'Work', 'alpha-app'), 'alpha-app');
+  const filterSet = new Set<string>([legacyProject.key]);
+
+  const remapSummary = await importArchivesBatch([crossBundlePath], targetWatcher, {
+    storageService: targetStorage,
+    filterSourceProjectKeys: filterSet,
+    resolveTargetWorkspace: (item) =>
+      item.sourceProjectKey === legacyProject.key ? machineBWorkspace : undefined,
+  });
+
+  assert.strictEqual(remapSummary.imported.length, 1, 'Only filtered project should be imported');
+  assert.strictEqual(remapSummary.filteredOut, 1, 'Unselected project thread must be filtered out');
+
+  const remappedThread = targetWatcher.getThread('sess-machine-a-1');
+  assert.ok(remappedThread, 'Remapped thread indexed by BrainWatcher');
+  assert.strictEqual(
+    remappedThread!.workspace?.path,
+    path.normalize(path.join('D:', 'Work', 'alpha-app')),
+    'Remapped workspace must override Machine A transcript <user_information> path'
+  );
+  assert.strictEqual(remappedThread!.workspace?.isCurrent, true, 'Remapped workspace matches active workspace');
+
+  // Verify post-import reassignment to Unassigned overrides transcript path too
+  await targetStorage.setThreadWorkspace('sess-machine-a-1', null);
+  await targetWatcher.refresh();
+  const unassignedThread = targetWatcher.getThread('sess-machine-a-1');
+  assert.strictEqual(unassignedThread!.workspace, undefined, 'Explicit null override unassigns thread');
+  console.log('  ✅ Cross-machine project inspection, filtering, and remapping verified');
 
   sourceWatcher.dispose();
   targetWatcher.dispose();
