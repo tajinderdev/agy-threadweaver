@@ -91,7 +91,7 @@ export async function buildUcmZipArchive(
   const manifest: UcmManifest = {
     format: 'ucm-package',
     schema_version: '1.0.0',
-    ucm_version: '0.4.1',
+    ucm_version: '0.4.2',
     session_id: thread.id,
     title: thread.title,
     agent_backend: thread.workspace?.name || 'antigravity',
