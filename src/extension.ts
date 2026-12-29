@@ -15,6 +15,7 @@ import { ProxyConfigManager } from './client/proxyConfig';
 import { TelemetryStreamClient } from './client/telemetryStream';
 import { weaveFreshThread } from './commands/weaveFresh';
 import { exportUcmZip, importUcmZip } from './commands/exportZip';
+import { runBulkExportCommand, runBulkImportCommand } from './commands/bulkTransfer';
 
 let statusBarItem: vscode.StatusBarItem;
 let ucmStatusBarItem: vscode.StatusBarItem;
@@ -38,11 +39,13 @@ export async function activate(context: vscode.ExtensionContext) {
   // Register Tree Views in Sidebar (Dedicated Container & Explorer) with live badges and counts
   const mainTreeView = vscode.window.createTreeView('threadweaver-threads', {
     treeDataProvider: threadTreeProvider,
-    showCollapseAll: true
+    showCollapseAll: true,
+    canSelectMany: true
   });
   const explorerTreeView = vscode.window.createTreeView('threadweaver-threads-explorer', {
     treeDataProvider: threadTreeProvider,
-    showCollapseAll: true
+    showCollapseAll: true,
+    canSelectMany: true
   });
 
   const updateTreeBadges = () => {
@@ -219,7 +222,7 @@ export async function activate(context: vscode.ExtensionContext) {
         },
         async () => {
           try {
-            const savedPath = await exportUcmZip(thread, brainWatcher, daemonClient);
+            const savedPath = await exportUcmZip(thread, brainWatcher, daemonClient, storageService);
             if (savedPath) {
               const openFolder = 'Show in File Manager';
               const selection = await vscode.window.showInformationMessage(
@@ -241,7 +244,7 @@ export async function activate(context: vscode.ExtensionContext) {
   // 3. Command: Import Thread from Zip / .ucm.zip
   const importZipCmd = vscode.commands.registerCommand('threadweaver.importZip', async () => {
     try {
-      const importedThreadId = await importUcmZip(brainWatcher, daemonClient);
+      const importedThreadId = await importUcmZip(brainWatcher, daemonClient, storageService);
       if (importedThreadId) {
         const thread = brainWatcher.getThread(importedThreadId);
         const viewBtn = 'View in Sidebar';
@@ -257,6 +260,94 @@ export async function activate(context: vscode.ExtensionContext) {
     } catch (err: any) {
       vscode.window.showErrorMessage(`Import failed: ${err?.message || err}`);
     }
+  });
+
+  // 3b. Command: Project-Wise Bulk Export
+  const collectSelectedThreads = (
+    clicked?: ThreadTreeItem | ThreadMeta,
+    selected?: ThreadTreeItem[]
+  ): ThreadMeta[] => {
+    const picked: ThreadMeta[] = [];
+    const seenIds = new Set<string>();
+    const addThread = (t?: ThreadMeta) => {
+      if (t && !seenIds.has(t.id)) {
+        seenIds.add(t.id);
+        picked.push(t);
+      }
+    };
+
+    let candidates: Array<ThreadTreeItem | ThreadMeta> = [];
+    if (selected && selected.length > 0) {
+      candidates = selected;
+    } else if (clicked) {
+      candidates = [clicked];
+    } else if (mainTreeView.selection.length > 1) {
+      candidates = [...mainTreeView.selection];
+    } else if (explorerTreeView.selection.length > 1) {
+      candidates = [...explorerTreeView.selection];
+    }
+
+    for (const entry of candidates) {
+      if (!entry) {
+        continue;
+      }
+      if ('itemType' in entry) {
+        if (entry.itemType === 'thread' && entry.thread) {
+          addThread(entry.thread);
+        } else if (entry.itemType === 'group' && entry.groupThreads) {
+          for (const gt of entry.groupThreads) {
+            addThread(gt);
+          }
+        }
+      } else if ('id' in entry && 'metrics' in entry) {
+        addThread(entry);
+      }
+    }
+
+    return picked;
+  };
+
+  const bulkExportCmd = vscode.commands.registerCommand(
+    'threadweaver.bulkExport',
+    async (clicked?: ThreadTreeItem | ThreadMeta, selected?: ThreadTreeItem[]) => {
+      try {
+        const preselected = collectSelectedThreads(clicked, selected);
+        await runBulkExportCommand(
+          brainWatcher,
+          daemonClient,
+          storageService,
+          preselected.length > 0 ? preselected : undefined
+        );
+      } catch (err: any) {
+        vscode.window.showErrorMessage(`Bulk export failed: ${err?.message || err}`);
+      }
+    }
+  );
+
+  // 3c. Command: Bulk Import (Multi-file, Bundle, or Backup Folder)
+  const bulkImportCmd = vscode.commands.registerCommand('threadweaver.bulkImport', async () => {
+    try {
+      await runBulkImportCommand(brainWatcher, daemonClient, storageService);
+    } catch (err: any) {
+      vscode.window.showErrorMessage(`Bulk import failed: ${err?.message || err}`);
+    }
+  });
+
+  // 3d. Command: Toggle Grouping Mode (Timeframe <-> Project)
+  const toggleGroupByCmd = vscode.commands.registerCommand('threadweaver.toggleGroupBy', async () => {
+    const config = vscode.workspace.getConfiguration('threadweaver');
+    const current = config.get<'timeframe' | 'project' | 'none'>('groupBy', 'timeframe');
+    const next = current === 'project' ? 'timeframe' : 'project';
+    const inspected = config.inspect<'timeframe' | 'project' | 'none'>('groupBy');
+    const target =
+      inspected?.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+    await config.update('groupBy', next, target);
+    threadTreeProvider.refresh();
+    vscode.window.showInformationMessage(
+      `ThreadWeaver: Grouping switched to ${next === 'project' ? 'By Project' : 'By Timeframe'}.`
+    );
   });
 
   // 4. Command: Resume / Switch to Thread
@@ -617,6 +708,9 @@ export async function activate(context: vscode.ExtensionContext) {
     clearFilterCmd,
     exportZipCmd,
     importZipCmd,
+    bulkExportCmd,
+    bulkImportCmd,
+    toggleGroupByCmd,
     resumeThreadCmd,
     forkFreshThreadCmd,
     openWorkspaceCmd,

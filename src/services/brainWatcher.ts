@@ -215,6 +215,26 @@ export class BrainWatcher {
       const responses = steps.filter((s) => (s.type === 'PLANNER_RESPONSE' || s.source === 'MODEL') && s.content);
       const lastResponse = responses.length > 0 ? responses[responses.length - 1].content : undefined;
 
+      // Optional persisted metadata from exported/imported archives
+      let diskMeta: { title?: string; workspace?: { uri?: string; path?: string; name?: string; corpus?: string } } | undefined;
+      for (const metaFileName of ['thread_meta.json', 'manifest.json']) {
+        const metaFilePath = path.join(threadPath, metaFileName);
+        if (fs.existsSync(metaFilePath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(metaFilePath, 'utf8'));
+            if (parsed && typeof parsed === 'object') {
+              diskMeta = {
+                title: typeof parsed.title === 'string' ? parsed.title : undefined,
+                workspace: parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : undefined,
+              };
+              break;
+            }
+          } catch {
+            // Ignore malformed metadata file
+          }
+        }
+      }
+
       // 🎯 Exact Real Title Resolution
       let title = override?.customTitle;
       if (!title) {
@@ -225,11 +245,14 @@ export class BrainWatcher {
         } else if (firstPrompt) {
           // 2. Intelligent cleaned prompt title
           title = TitleResolver.cleanPromptTitle(firstPrompt);
+        } else if (diskMeta?.title) {
+          // 3. Preserved title from exported thread_meta.json / manifest.json
+          title = diskMeta.title;
         } else if (artifacts.length > 0) {
-          // 3. Artifact name
+          // 4. Artifact name
           title = `Session: ${artifacts[0].name.replace(/\.md$/i, '')}`;
         } else {
-          // 4. Default fallback
+          // 5. Default fallback
           title = `Thread ${threadId.slice(0, 8)}`;
         }
       }
@@ -307,6 +330,14 @@ export class BrainWatcher {
             }
           }
         }
+      }
+
+      // Fallback 2: Preserved workspace metadata from imported thread_meta.json / manifest.json
+      if (!wsPath && !wsName && diskMeta?.workspace) {
+        wsUri = diskMeta.workspace.uri;
+        wsPath = diskMeta.workspace.path;
+        wsName = diskMeta.workspace.name || (wsPath ? path.basename(wsPath) : undefined);
+        wsCorpus = diskMeta.workspace.corpus;
       }
 
       // Check if this thread matches the currently active workspace in VS Code

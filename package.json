@@ -84,6 +84,24 @@
         "icon": "$(cloud-download)"
       },
       {
+        "command": "threadweaver.bulkExport",
+        "title": "Bulk Export Threads (Project-Wise)...",
+        "category": "ThreadWeaver",
+        "icon": "$(export)"
+      },
+      {
+        "command": "threadweaver.bulkImport",
+        "title": "Bulk Import Threads (Files / Bundle / Folder)...",
+        "category": "ThreadWeaver",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "threadweaver.toggleGroupBy",
+        "title": "Toggle Grouping (By Time / By Project)",
+        "category": "ThreadWeaver",
+        "icon": "$(list-tree)"
+      },
+      {
         "command": "threadweaver.resumeThread",
         "title": "Resume / Switch to Thread",
         "icon": "$(arrow-right)"
@@ -161,22 +179,47 @@
           "group": "navigation@0"
         },
         {
-          "command": "threadweaver.refresh",
+          "command": "threadweaver.toggleGroupBy",
           "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
           "group": "navigation@1"
         },
         {
-          "command": "threadweaver.clearFilter",
+          "command": "threadweaver.refresh",
           "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
           "group": "navigation@2"
         },
         {
-          "command": "threadweaver.importZip",
+          "command": "threadweaver.clearFilter",
           "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
           "group": "navigation@3"
+        },
+        {
+          "command": "threadweaver.importZip",
+          "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
+          "group": "navigation@4"
+        },
+        {
+          "command": "threadweaver.bulkExport",
+          "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
+          "group": "1_bulk@0"
+        },
+        {
+          "command": "threadweaver.bulkImport",
+          "when": "view == threadweaver-threads || view == threadweaver-threads-explorer",
+          "group": "1_bulk@1"
         }
       ],
       "view/item/context": [
+        {
+          "command": "threadweaver.bulkExport",
+          "when": "viewItem == projectGroup || viewItem == threadGroup",
+          "group": "inline@0"
+        },
+        {
+          "command": "threadweaver.bulkExport",
+          "when": "viewItem == projectGroup || viewItem == threadGroup",
+          "group": "1_export@0"
+        },
         {
           "command": "threadweaver.viewThreadDetails",
           "when": "viewItem == threadItem",
@@ -196,6 +239,11 @@
           "command": "threadweaver.exportZip",
           "when": "viewItem == threadItem",
           "group": "inline@2"
+        },
+        {
+          "command": "threadweaver.bulkExport",
+          "when": "viewItem == threadItem",
+          "group": "1_export@0"
         },
         {
           "command": "threadweaver.forkFreshThread",
@@ -227,10 +275,20 @@
           "default": 2000000,
           "description": "Token count threshold considered high context load"
         },
+        "threadweaver.groupBy": {
+          "type": "string",
+          "enum": [
+            "timeframe",
+            "project",
+            "none"
+          ],
+          "default": "timeframe",
+          "description": "How to group threads in the sidebar: by timeframe, by project/workspace, or flat list"
+        },
         "threadweaver.groupByTimeframe": {
           "type": "boolean",
           "default": true,
-          "description": "Organize threads into collapsible timeframe sections (Pinned, Today, Yesterday, Past 7 Days, Earlier, Older) for scalable navigation across 500+ threads"
+          "description": "Legacy setting (use threadweaver.groupBy). Organize threads into collapsible timeframe sections."
         },
         "threadweaver.ucmDaemonPath": {
           "type": "string",
@@ -247,7 +305,7 @@
     "build": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify --legal-comments=none && node -e \"const fs=require('fs');fs.copyFileSync('src/services/extractTitles.py','dist/extractTitles.py');try{fs.unlinkSync('dist/extension.js.map')}catch{}\"",
     "build:dev": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap && node -e \"require('fs').copyFileSync('src/services/extractTitles.py', 'dist/extractTitles.py')\"",
     "build:core": "cargo build --release --package ucm-core && node -e \"const fs=require('fs'),p=require('path'),ext=process.platform==='win32'?'.exe':'';fs.mkdirSync('bin',{recursive:true});fs.copyFileSync(p.join('target','release','ucm-core'+ext),p.join('bin','ucm-core'+ext))\"",
-    "test": "tsc -p ./ && node out/tests/test-core.js && node out/tests/test-daemon.js && node out/tests/test-sprint4.js",
+    "test": "tsc -p ./ && node out/tests/test-core.js && node out/tests/test-daemon.js && node out/tests/test-sprint4.js && node out/tests/test-bulk-transfer.js",
     "package": "npm run build:core && npx @vscode/vsce package --allow-missing-repository"
   },
   "dependencies": {

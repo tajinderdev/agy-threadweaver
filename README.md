@@ -16,7 +16,7 @@
 ## 🌟 Key Features
 
 ### 1. 🗂️ Sidebar Thread & Context Window Monitor
-* **Timeframe Organization**: Groups threads automatically into collapsible sections (*Pinned*, *Today*, *Yesterday*, *Past 7 Days*, *Earlier*, *Older*) for fast navigation across hundreds of conversations.
+* **Timeframe & Project Grouping**: Switch between collapsible timeframe sections (*Pinned*, *Today*, *Yesterday*, *Past 7 Days*, *Earlier*, *Older*) and **By Project** workspace grouping using the sidebar toggle or `threadweaver.groupBy`.
 * **Real-Time Context Health Badges**:
   * 🟢 **Light** (< 35% threshold)
   * 🟡 **Moderate** (35% – 100% threshold)
@@ -38,13 +38,14 @@
 * **Path A**: Live semantic compression and context reduction during active proxying.
 * **Path B**: Batch polyfill fallback for non-proxied environments.
 
-### 5. 📦 Portable `.ucm.zip` Backups & Import
+### 5. 📦 Portable `.ucm.zip` & Project-Wise Bulk Backups
 * **Universal Context Bundle**: Exports complete threads containing:
-  * `manifest.json` (UIR metadata & format specifications)
+  * `manifest.json` (UIR metadata, workspace info, overrides & format specs)
   * `transcript.jsonl` (Normalized step sequence)
   * `conversation.md` (Human-readable markdown transcript)
   * `artifacts/` (Attached documents, scratch scripts, diagrams)
-* **Full Rehydration**: Import any `.ucm.zip` or legacy ThreadWeaver zip to view past threads and continue conversations.
+* **Project-Wise Bulk Export (`threadweaver.bulkExport`)**: Export selected threads, entire projects, or all threads into a single `.ucm-bundle.zip` (`projects/<project>/*.ucm.zip`) or directly into project subfolders on disk.
+* **Bulk Import (`threadweaver.bulkImport`)**: Multi-select `.zip` / `.ucm.zip` / `.ucm-bundle.zip` files or scan a backup folder with duplicate handling (*Skip*, *Overwrite*, or *Import as Copy*).
 
 ### 6. 🚀 Context Distillation ("Weave into Fresh Thread")
 * Generate distilled handoff packets with initial goals, milestones, decisions, and modified files.
@@ -82,7 +83,8 @@
 | `threadweaver.brainPath` | `""` | Custom path to Antigravity brain directory (defaults to `~/.gemini/antigravity-cli/brain`). |
 | `threadweaver.autoSyncOnSuccess` | `true` | Automatically snapshot threads whenever agent completes an action successfully. |
 | `threadweaver.contextLimitThreshold` | `2000000` | Token threshold considered high context load. |
-| `threadweaver.groupByTimeframe` | `true` | Organize threads into collapsible timeframe sections. |
+| `threadweaver.groupBy` | `"timeframe"` | Group threads by `"timeframe"`, `"project"`, or `"none"`. |
+| `threadweaver.groupByTimeframe` | `true` | Legacy setting (use `threadweaver.groupBy`). |
 | `threadweaver.ucmDaemonPath` | `""` | Custom binary path for the `ucm-core` executable. |
 
 ---
@@ -95,6 +97,9 @@
 | `threadweaver.openContextSurgery` | Open Context Surgery & DAG Editor |
 | `threadweaver.exportZip` | Export Thread as Zip / `.ucm.zip` |
 | `threadweaver.importZip` | Import Thread from Zip |
+| `threadweaver.bulkExport` | Bulk Export Threads (Project-Wise) |
+| `threadweaver.bulkImport` | Bulk Import Threads (Files / Bundle / Folder) |
+| `threadweaver.toggleGroupBy` | Toggle Grouping (By Time / By Project) |
 | `threadweaver.forkFreshThread` | Weave into Fresh Thread (Distilled Context) |
 | `threadweaver.startDaemon` | Start UCM Core Daemon |
 | `threadweaver.stopDaemon` | Stop UCM Core Daemon |

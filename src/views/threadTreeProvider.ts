@@ -4,6 +4,7 @@ import { BrainWatcher } from '../services/brainWatcher';
 import { ArtifactItem } from '../models/artifact';
 import { TitleResolver } from '../services/titleResolver';
 import { PlatformResolver } from '../services/platformResolver';
+import { groupThreadsByProject } from '../commands/bulkTransfer';
 
 export type TreeItemType = 'thread' | 'metric' | 'action' | 'artifact' | 'group';
 
@@ -159,9 +160,18 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
         return items;
       }
 
-      // Timeframe grouping for long-term scalability (500 - 1000+ threads)
-      const groupByTimeframe = vscode.workspace.getConfiguration('threadweaver').get<boolean>('groupByTimeframe', true);
-      if (groupByTimeframe && threads.length >= 6) {
+      // Grouping mode: project | timeframe | none (preserving legacy groupByTimeframe=false)
+      const config = vscode.workspace.getConfiguration('threadweaver');
+      let groupBy = config.get<'timeframe' | 'project' | 'none'>('groupBy', 'timeframe');
+      const legacyTimeframe = config.get<boolean>('groupByTimeframe', true);
+      if (groupBy === 'timeframe' && legacyTimeframe === false) {
+        groupBy = 'none';
+      }
+
+      if (groupBy === 'project') {
+        return this.createProjectGroups(threads);
+      }
+      if (groupBy === 'timeframe' && threads.length >= 6) {
         return this.createTimeframeGroups(threads);
       }
 
@@ -320,6 +330,35 @@ export class ThreadTreeProvider implements vscode.TreeDataProvider<ThreadTreeIte
     }
 
     return [];
+  }
+
+  private createProjectGroups(threads: ThreadMeta[]): ThreadTreeItem[] {
+    const groups = groupThreadsByProject(threads);
+    return groups.map((g, index) => {
+      const label = g.isUnassigned ? '📦 Unassigned / General' : `${g.isCurrent ? '🟢 ' : ''}${g.name}`;
+      const expanded = g.isCurrent || groups.length <= 2 || index === 0;
+      const groupItem = new ThreadTreeItem(
+        'group',
+        label,
+        expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed,
+        undefined,
+        undefined,
+        undefined,
+        g.threads
+      );
+      groupItem.description = `${g.threads.length} thread${g.threads.length === 1 ? '' : 's'}${g.isCurrent ? ' • Active' : ''}`;
+      groupItem.iconPath = g.isUnassigned
+        ? new vscode.ThemeIcon('inbox')
+        : new vscode.ThemeIcon(
+            g.isCurrent ? 'folder-active' : 'folder',
+            g.workspace?.themeColor ? new vscode.ThemeColor(g.workspace.themeColor) : undefined
+          );
+      groupItem.tooltip = g.workspace?.path
+        ? new vscode.MarkdownString(`**Project:** \`${g.name}\`\n\n- **Path:** \`${g.workspace.path}\`\n- **Threads:** ${g.threads.length}\n\n*Right-click to export all threads in this project*`)
+        : `${g.name} (${g.threads.length} threads)`;
+      groupItem.contextValue = 'projectGroup';
+      return groupItem;
+    });
   }
 
   private createTimeframeGroups(threads: ThreadMeta[]): ThreadTreeItem[] {
